@@ -1,0 +1,65 @@
+name: Build webOS
+
+on:
+  push:
+    branches: [ webos ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Host build tools
+        run: sudo apt-get -yq update && sudo apt-get -yq install cmake ninja-build python3 pkg-config
+
+      - name: Download webOS NDK (buildroot-nc4)
+        uses: robinraju/release-downloader@v1.12
+        with:
+          repository: openlgtv/buildroot-nc4
+          tag: webos-b17b4cc
+          fileName: arm-webos-linux-gnueabi_sdk-buildroot.tar.gz
+          out-file-path: /tmp
+          extract: true
+
+      - name: Relocate SDK
+        run: /tmp/arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
+
+      - name: Inspect SDK for SDL2 / GLES (informational)
+        run: |
+          SDK=/tmp/arm-webos-linux-gnueabi_sdk-buildroot
+          echo "## SDK libs" >> $GITHUB_STEP_SUMMARY
+          find $SDK -iname "libSDL2*" -o -iname "libGLES*" -o -iname "libEGL*" -o -iname "libwayland*" 2>/dev/null | sed 's#'$SDK'##' | tee -a $GITHUB_STEP_SUMMARY
+          echo "## SDL2 cmake config?" >> $GITHUB_STEP_SUMMARY
+          find $SDK -iname "SDL2Config.cmake" -o -iname "sdl2-config" 2>/dev/null | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Configure (webOS = Linux + GLES3)
+        id: cfg
+        run: |
+          cmake -S . -B build-webos -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=/tmp/arm-webos-linux-gnueabi_sdk-buildroot/share/buildroot/toolchainfile.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_OPENGLES=ON \
+            -DBUILD_CROWD_CONTROL=0 \
+            2>&1 | tee configure.log
+        continue-on-error: true
+
+      - name: Build soh
+        run: |
+          cmake --build build-webos --target soh -j$(nproc) 2>&1 | tee build.log
+        continue-on-error: true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webos-build-logs
+          path: |
+            configure.log
+            build.log
+            build-webos/CMakeFiles/CMakeError.log
+            build-webos/CMakeFiles/CMakeOutput.log
